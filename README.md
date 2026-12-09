@@ -4,6 +4,8 @@ Widget de escritorio para **Windows** que muestra siempre actualizado el **Top 1
 
 Es una aplicación nativa y ligera, hecha en **Rust** con la API de Windows (Win32, Direct2D y DirectWrite): un solo `.exe` de unos 460 KB que usa unos 12 MB de RAM, sin instalador ni dependencias.
 
+<p align="center"><img src="assets/screenshot.png" alt="Widget top10-Chess con el Top 10 mundial de ajedrez"></p>
+
 ## Un widget, no una ventana más
 
 - **Vive en el escritorio.** Se queda pegado al fondo de pantalla, como un gadget: las ventanas abiertas quedan por encima, y las carpetas e iconos del escritorio se ven siempre sobre él. No ocupa sitio en la barra de tareas.
