@@ -32,6 +32,22 @@ const COLS: [f32; 7] = [0.0, 24.0, 166.0, 194.0, 248.0, 292.0, WIDTH];
 const FIRST_RATING_COL: usize = 3;
 const REFRESH: (f32, f32) = (WIDTH - 50.0, WIDTH - 27.0);
 const CLOSE: (f32, f32) = (WIDTH - 26.0, WIDTH - 3.0);
+/// Botón de GitHub: al final del subtítulo, bajo el de cerrar.
+const GITHUB: (f32, f32) = CLOSE;
+const SUB_Y: (f32, f32) = (TITLE_H - 3.0, TABLE_Y - 1.0);
+pub const GITHUB_URL: &str = "https://github.com/cketiel/top10-Chess";
+/// Ranking completo de la FIDE (Top lists), al que lleva el logo del título.
+pub const FIDE_URL: &str = "https://ratings.fide.com/rankings.phtml";
+const GITHUB_MARK: &[u8] = include_bytes!("../assets/github-mark-dark.png");
+const FIDE_LOGO: &[u8] = include_bytes!("../assets/fide-logo.png");
+/// Logo de la FIDE (156×110 px) en el título y su zona pulsable.
+const FIDE_SIZE: (f32, f32) = (26.0, 18.3);
+const FIDE_BOX: (f32, f32) = (36.0, 22.0);
+const DEVELOPED_BY: &str = "Developed by Roger Rodríguez Navarro (cketiel)";
+const FULL_RANKING: &str = "View full ranking";
+/// Fondo de los botones con el ratón encima: oliva claro (cerrar, rojo de Windows).
+const BUTTON_HOVER: u32 = 0xE1E7CC;
+const CLOSE_HOVER: u32 = 0xE81123;
 
 // Paleta inspirada en 2700chess.
 const BG: u32 = 0xFFFFFF;
@@ -54,16 +70,24 @@ const RATING_FG: [u32; 3] = [0x111111, 0xB03A2E, 0x1F5FA8];
 const PHOTO_RING: u32 = 0xC9C9C9;
 const INITIALS_BG: u32 = 0x8A9A5B;
 
+#[derive(Clone, Copy, PartialEq)]
 pub enum Hit {
     Refresh,
     Close,
     Column(Category),
+    /// Botón de GitHub: abre el repositorio.
+    Github,
+    /// Logo de la FIDE: abre su ranking completo.
+    Fide,
     Body,
 }
 
 pub fn hit_test(x: f32, y: f32) -> Hit {
     if y < TITLE_H && x >= REFRESH.0 && x < REFRESH.1 {
         return Hit::Refresh;
+    }
+    if y >= SUB_Y.0 && y < SUB_Y.1 && x >= GITHUB.0 && x < GITHUB.1 {
+        return Hit::Github;
     }
     if y < TITLE_H && x >= CLOSE.0 && x < CLOSE.1 {
         return Hit::Close;
@@ -91,6 +115,10 @@ pub struct View<'a> {
     pub busy: bool,
     pub category: Category,
     pub players: &'a [Player],
+    /// Elemento pulsable bajo el ratón (botones, GitHub o FIDE): se resalta y muestra su tooltip.
+    pub hover: Option<Hit>,
+    /// Texto del tooltip de actualizar (cambia mientras descarga o en espera).
+    pub refresh_tip: &'a str,
 }
 
 struct Formats {
@@ -116,6 +144,11 @@ pub struct Renderer {
     flags: HashMap<String, Option<ID2D1Bitmap>>,
     /// Fotos ya decodificadas y reducidas al tamaño exacto en píxeles, por ruta del archivo.
     photos: HashMap<std::path::PathBuf, Option<ID2D1Bitmap>>,
+    /// Iconos de GitHub y de la FIDE (dentro del ejecutable).
+    marks: Option<(Option<ID2D1Bitmap>, Option<ID2D1Bitmap>)>,
+    dw: IDWriteFactory,
+    /// Centro horizontal del logo de la FIDE en el último dibujo (depende del ancho del título).
+    fide_x: std::cell::Cell<f32>,
     dpi: f32,
 }
 
@@ -177,7 +210,18 @@ impl Renderer {
                 initials: text_format(&dw, ui, 9.5, true, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 head_icon: text_format(&dw, w!("Segoe MDL2 Assets"), 11.0, false, DWRITE_TEXT_ALIGNMENT_CENTER)?,
             };
-            Ok(Self { d2d, wic, formats, target: None, flags: HashMap::new(), photos: HashMap::new(), dpi })
+            Ok(Self {
+                d2d,
+                wic,
+                formats,
+                target: None,
+                flags: HashMap::new(),
+                photos: HashMap::new(),
+                marks: None,
+                dw,
+                fide_x: std::cell::Cell::new(-100.0),
+                dpi,
+            })
         }
     }
 
@@ -234,10 +278,14 @@ impl Renderer {
     /// Desde memoria porque CreateDecoderFromFilename dejaba el archivo abierto y bloqueado.
     fn decode(&self, target: &ID2D1HwndRenderTarget, path: &std::path::Path, size: Option<u32>) -> Option<ID2D1Bitmap> {
         let bytes = std::fs::read(path).ok()?;
+        self.decode_bytes(target, &bytes, size)
+    }
+
+    fn decode_bytes(&self, target: &ID2D1HwndRenderTarget, bytes: &[u8], size: Option<u32>) -> Option<ID2D1Bitmap> {
         unsafe {
             (|| -> Result<ID2D1Bitmap> {
                 let stream = self.wic.CreateStream()?;
-                stream.InitializeFromMemory(&bytes)?;
+                stream.InitializeFromMemory(bytes)?;
                 let decoder = self.wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)?;
                 let frame = decoder.GetFrame(0)?;
                 let source: IWICBitmapSource = match size {
@@ -291,8 +339,41 @@ impl Renderer {
         bitmap
     }
 
+    /// Ancho de un texto con un formato, en DIP.
+    fn text_width(&self, format: &IDWriteTextFormat, s: &str) -> f32 {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            self.dw
+                .CreateTextLayout(&wide, format, 1000.0, 40.0)
+                .and_then(|layout| {
+                    let mut m = DWRITE_TEXT_METRICS::default();
+                    layout.GetMetrics(&mut m).map(|_| m.width)
+                })
+                .unwrap_or(120.0)
+        }
+    }
+
+    /// ¿Está (x, y) sobre el logo de la FIDE del título?
+    pub fn on_fide(&self, x: f32, y: f32) -> bool {
+        let cx = self.fide_x.get();
+        y >= (TITLE_H - FIDE_BOX.1) / 2.0 && y < (TITLE_H + FIDE_BOX.1) / 2.0 && (x - cx).abs() < FIDE_BOX.0 / 2.0
+    }
+
     pub fn draw(&mut self, hwnd: HWND, view: &View) {
         let Ok((target, brush)) = self.ensure_target(hwnd) else { return };
+        if self.marks.is_none() {
+            self.marks = Some((self.decode_bytes(&target, GITHUB_MARK, None), self.decode_bytes(&target, FIDE_LOGO, None)));
+        }
+        let (github, fide) = self.marks.clone().unwrap_or((None, None));
+        // El logo de la FIDE va centrado en el hueco entre el título y el botón de actualizar.
+        let title_end = 8.0 + self.text_width(&self.formats.title, &view.title);
+        self.fide_x.set(((title_end + REFRESH.0) / 2.0).max(title_end + FIDE_BOX.0 / 2.0 + 4.0));
+        let fide_x = self.fide_x.get();
+        let tip_widths: Vec<(String, f32)> = [view.refresh_tip, "Close", DEVELOPED_BY, FULL_RANKING]
+            .iter()
+            .map(|s| (s.to_string(), self.text_width(&self.formats.small, s) + 18.0))
+            .collect();
+        let tip_w = |s: &str| tip_widths.iter().find(|(t, _)| t == s).map_or(100.0, |(_, w)| *w);
         let flags: Vec<Option<ID2D1Bitmap>> =
             view.players.iter().take(ROWS).map(|p| self.flag(&target, &p.flag)).collect();
         let photos: Vec<Option<ID2D1Bitmap>> =
@@ -321,9 +402,43 @@ impl Renderer {
         // Título (en lugar de «Live Chess Ratings - 2700chess.com») y botón de actualizar.
         fill(rect(0.0, 0.0, WIDTH, TABLE_Y), TITLE_BG);
         text(&f.title, &view.title, rect(8.0, 0.0, REFRESH.0, TITLE_H), TITLE_FG);
-        text(&f.icon, "\u{E72C}", rect(REFRESH.0, 0.0, REFRESH.1, TITLE_H), if view.busy { MUTED } else { TITLE_FG });
-        text(&f.icon, "\u{E711}", rect(CLOSE.0, 0.0, CLOSE.1, TITLE_H), TITLE_FG);
-        text(&f.small, &view.subtitle, rect(8.0, TITLE_H - 3.0, WIDTH - 8.0, TABLE_Y - 2.0), if view.alert {
+        let rounded = |r: D2D_RECT_F, c: u32| unsafe {
+            brush.SetColor(&rgb(c));
+            t.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 4.0, radiusY: 4.0 }, &brush);
+        };
+        let hot = |h: Hit| view.hover == Some(h);
+        let picture = |b: &Option<ID2D1Bitmap>, r: D2D_RECT_F, opacity: f32| unsafe {
+            if let Some(b) = b {
+                t.DrawBitmap(b, Some(&r), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            }
+        };
+        // Botones: actualizar con fondo oliva claro y cerrar con fondo rojo al pasar el ratón.
+        if hot(Hit::Refresh) {
+            rounded(rect(REFRESH.0 + 1.0, 3.0, REFRESH.1 - 1.0, TITLE_H - 3.0), BUTTON_HOVER);
+        }
+        if hot(Hit::Close) {
+            rounded(rect(CLOSE.0 + 1.0, 3.0, CLOSE.1 - 1.0, TITLE_H - 3.0), CLOSE_HOVER);
+        }
+        let refresh_c = if hot(Hit::Refresh) { HEAD_ACTIVE_BG } else if view.busy { MUTED } else { TITLE_FG };
+        text(&f.icon, "\u{E72C}", rect(REFRESH.0, 0.0, REFRESH.1, TITLE_H), refresh_c);
+        text(&f.icon, "\u{E711}", rect(CLOSE.0, 0.0, CLOSE.1, TITLE_H), if hot(Hit::Close) { HEAD_FG } else { TITLE_FG });
+        // Logo de la FIDE (enlace al ranking completo), centrado entre el título y los botones.
+        let (bw, bh) = FIDE_BOX;
+        let fide_box = rect(fide_x - bw / 2.0, (TITLE_H - bh) / 2.0, fide_x + bw / 2.0, (TITLE_H + bh) / 2.0);
+        if hot(Hit::Fide) {
+            rounded(fide_box, BUTTON_HOVER);
+        }
+        let (lw, lh) = FIDE_SIZE;
+        let cy = TITLE_H / 2.0;
+        picture(&fide, rect(fide_x - lw / 2.0, cy - lh / 2.0, fide_x + lw / 2.0, cy + lh / 2.0), if hot(Hit::Fide) { 1.0 } else { 0.85 });
+        // GitHub, al final del subtítulo y bajo el botón de cerrar.
+        let gh_box = rect(GITHUB.0 + 1.0, SUB_Y.0 + 0.5, GITHUB.1 - 1.0, SUB_Y.1 - 0.5);
+        if hot(Hit::Github) {
+            rounded(gh_box, BUTTON_HOVER);
+        }
+        let (gx, gy) = ((GITHUB.0 + GITHUB.1) / 2.0, (SUB_Y.0 + SUB_Y.1) / 2.0);
+        picture(&github, rect(gx - 6.5, gy - 6.5, gx + 6.5, gy + 6.5), if hot(Hit::Github) { 1.0 } else { 0.7 });
+        text(&f.small, &view.subtitle, rect(8.0, TITLE_H - 3.0, GITHUB.0 - 4.0, TABLE_Y - 2.0), if view.alert {
             ALERT_FG
         } else {
             SUB_FG
@@ -407,11 +522,38 @@ impl Renderer {
             target.DrawRectangle(&rect(0.5, 0.5, WIDTH - 0.5, HEIGHT - 0.5), &brush, 1.0, None);
         }
 
+        // Tooltip: caja blanca con borde gris y una sombra suave, como los menús de la web.
+        // (texto, posición horizontal, arriba); los de la derecha se alinean por su borde derecho.
+        let tip = match view.hover {
+            Some(Hit::Refresh) => Some((view.refresh_tip, -(REFRESH.1 + 2.0), TITLE_H - 1.0)),
+            Some(Hit::Close) => Some(("Close", -(CLOSE.1 - 1.0), TITLE_H - 1.0)),
+            Some(Hit::Github) => Some((DEVELOPED_BY, -(GITHUB.1 - 1.0), SUB_Y.1 + 1.0)),
+            Some(Hit::Fide) => Some((FULL_RANKING, fide_x - tip_w(FULL_RANKING) / 2.0, TITLE_H - 1.0)),
+            _ => None,
+        };
+        if let Some((s, x, top)) = tip {
+            let w = tip_w(s);
+            let left = if x < 0.0 { -x - w } else { x }.clamp(4.0, WIDTH - 4.0 - w);
+            let r = rect(left, top, left + w, top + 22.0);
+            unsafe {
+                brush.SetColor(&D2D1_COLOR_F { a: 0.12, ..rgb(0x000000) });
+                let shadow = D2D1_ROUNDED_RECT { rect: rect(r.left + 1.0, r.top + 2.0, r.right + 1.0, r.bottom + 2.0), radiusX: 4.0, radiusY: 4.0 };
+                target.FillRoundedRectangle(&shadow, &brush);
+                let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: 4.0, radiusY: 4.0 };
+                brush.SetColor(&rgb(BG));
+                target.FillRoundedRectangle(&rr, &brush);
+                brush.SetColor(&rgb(BORDER));
+                target.DrawRoundedRectangle(&rr, &brush, 1.0, None);
+            }
+            text(&f.small, s, rect(r.left + 9.0, r.top, r.right - 6.0, r.bottom), NAME_FG);
+        }
+
         if let Err(e) = unsafe { target.EndDraw(None, None) } {
             if e.code() == D2DERR_RECREATE_TARGET {
                 self.target = None;
                 self.flags.clear();
                 self.photos.clear();
+                self.marks = None;
             }
         }
     }

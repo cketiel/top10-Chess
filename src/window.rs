@@ -7,6 +7,8 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -15,6 +17,7 @@ use crate::render::{self, Hit, Renderer, View};
 use crate::{autostart, sources, store};
 
 const WM_FETCH_DONE: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_ID: usize = 1;
 const REATTACH_TIMER_ID: usize = 2;
 /// Cada cuánto se comprueba si toca descargar (también cubre la vuelta de la suspensión).
@@ -42,6 +45,8 @@ struct App {
     fetching: bool,
     error: Option<String>,
     last_manual: u64,
+    /// Elemento pulsable bajo el ratón (para el resaltado y el tooltip).
+    hover: Option<Hit>,
 }
 
 thread_local! {
@@ -72,7 +77,21 @@ impl App {
             let _ = ScreenToClient(self.hwnd, &mut pt);
         }
         let (x, y) = self.to_dip(pt.x, pt.y);
-        render::hit_test(x, y)
+        self.hit(x, y)
+    }
+
+    /// Qué hay en (x, y): el logo de la FIDE se mueve con el ancho del título; el resto es fijo.
+    fn hit(&self, x: f32, y: f32) -> Hit {
+        if self.renderer.on_fide(x, y) { Hit::Fide } else { render::hit_test(x, y) }
+    }
+
+    /// Abre una dirección en el navegador predeterminado.
+    fn open_url(&mut self, url: &str) {
+        self.hover = None;
+        self.invalidate();
+        unsafe {
+            ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
+        }
     }
 
     fn invalidate(&self) {
@@ -160,7 +179,14 @@ impl App {
             (None, None) => ("Loading…".to_string(), false),
         };
         let players = self.state.snapshot.as_ref().map_or(&[][..], |s| &s.lists[category.index()][..]);
-        let view = View { title, subtitle, alert, busy: self.fetching, category, players };
+        let refresh_tip = if self.fetching {
+            "Updating…"
+        } else if store::now().saturating_sub(self.last_manual) < MANUAL_COOLDOWN {
+            "Just refreshed"
+        } else {
+            "Refresh now"
+        };
+        let view = View { title, subtitle, alert, busy: self.fetching, category, players, hover: self.hover, refresh_tip };
         self.renderer.draw(self.hwnd, &view);
         unsafe {
             let _ = ValidateRect(Some(self.hwnd), None);
@@ -212,12 +238,14 @@ impl App {
             WM_LBUTTONDOWN => {
                 let pt = lparam_point(lparam);
                 let (x, y) = self.to_dip(pt.x, pt.y);
-                match render::hit_test(x, y) {
+                match self.hit(x, y) {
                     Hit::Refresh => self.manual_refresh(),
                     // DestroyWindow reentra en wndproc: se cierra con un mensaje para no tener APP prestado.
                     Hit::Close => unsafe {
                         let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                     },
+                    Hit::Github => self.open_url(render::GITHUB_URL),
+                    Hit::Fide => self.open_url(render::FIDE_URL),
                     Hit::Column(category) if category != self.state.category => {
                         self.state.category = category;
                         store::save(&self.state);
@@ -225,6 +253,32 @@ impl App {
                     }
                     _ => {}
                 }
+            }
+            WM_MOUSEMOVE => {
+                let pt = lparam_point(lparam);
+                let (x, y) = self.to_dip(pt.x, pt.y);
+                let hover = match self.hit(x, y) {
+                    h @ (Hit::Refresh | Hit::Close | Hit::Github | Hit::Fide) => Some(h),
+                    _ => None,
+                };
+                if hover != self.hover {
+                    self.hover = hover;
+                    self.invalidate();
+                }
+                // Avisa con WM_MOUSELEAVE cuando el ratón salga de los elementos pulsables.
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: self.hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut track);
+                }
+            }
+            WM_MOUSELEAVE | WM_NCMOUSEMOVE if self.hover.is_some() => {
+                self.hover = None;
+                self.invalidate();
             }
             WM_EXITSIZEMOVE => self.save_position(),
             WM_DPICHANGED => {
@@ -497,6 +551,7 @@ pub fn run() -> Result<()> {
                 fetching: false,
                 error: None,
                 last_manual: 0,
+                hover: None,
             })
         });
 
