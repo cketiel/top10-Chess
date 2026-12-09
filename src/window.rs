@@ -498,6 +498,7 @@ pub fn run() -> Result<()> {
             hInstance: instance.into(),
             lpszClassName: class,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: LoadIconW(Some(instance.into()), PCWSTR(1 as _)).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassW(&wc);

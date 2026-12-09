@@ -42,6 +42,8 @@ const GITHUB_MARK: &[u8] = include_bytes!("../assets/github-mark-dark.png");
 const FIDE_LOGO: &[u8] = include_bytes!("../assets/fide-logo.png");
 /// Logo de la FIDE (156×110 px) en el título y su zona pulsable.
 const FIDE_SIZE: (f32, f32) = (26.0, 18.3);
+/// Lado del icono de GitHub, en DIP.
+const GITHUB_PX: f32 = 13.0;
 const FIDE_BOX: (f32, f32) = (36.0, 22.0);
 const DEVELOPED_BY: &str = "Developed by Roger Rodríguez Navarro (cketiel)";
 const FULL_RANKING: &str = "View full ranking";
@@ -227,6 +229,7 @@ impl Renderer {
 
     pub fn set_dpi(&mut self, dpi: f32) {
         self.dpi = dpi;
+        self.marks = None;
         self.photos.clear(); // Se reducen a píxeles exactos: con otros DPI hay que rehacerlas.
         if let Some((target, _)) = &self.target {
             unsafe { target.SetDpi(dpi, dpi) };
@@ -278,10 +281,10 @@ impl Renderer {
     /// Desde memoria porque CreateDecoderFromFilename dejaba el archivo abierto y bloqueado.
     fn decode(&self, target: &ID2D1HwndRenderTarget, path: &std::path::Path, size: Option<u32>) -> Option<ID2D1Bitmap> {
         let bytes = std::fs::read(path).ok()?;
-        self.decode_bytes(target, &bytes, size)
+        self.decode_bytes(target, &bytes, size.map(|px| (px, px)))
     }
 
-    fn decode_bytes(&self, target: &ID2D1HwndRenderTarget, bytes: &[u8], size: Option<u32>) -> Option<ID2D1Bitmap> {
+    fn decode_bytes(&self, target: &ID2D1HwndRenderTarget, bytes: &[u8], size: Option<(u32, u32)>) -> Option<ID2D1Bitmap> {
         unsafe {
             (|| -> Result<ID2D1Bitmap> {
                 let stream = self.wic.CreateStream()?;
@@ -289,9 +292,9 @@ impl Renderer {
                 let decoder = self.wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)?;
                 let frame = decoder.GetFrame(0)?;
                 let source: IWICBitmapSource = match size {
-                    Some(px) => {
+                    Some((w, h)) => {
                         let scaler = self.wic.CreateBitmapScaler()?;
-                        scaler.Initialize(&frame, px, px, WICBitmapInterpolationModeHighQualityCubic)?;
+                        scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeHighQualityCubic)?;
                         scaler.cast()?
                     }
                     None => frame.cast()?,
@@ -362,7 +365,13 @@ impl Renderer {
     pub fn draw(&mut self, hwnd: HWND, view: &View) {
         let Ok((target, brush)) = self.ensure_target(hwnd) else { return };
         if self.marks.is_none() {
-            self.marks = Some((self.decode_bytes(&target, GITHUB_MARK, None), self.decode_bytes(&target, FIDE_LOGO, None)));
+            // Reducidos de antemano a los píxeles exactos de pantalla con un filtro cúbico de alta calidad:
+            // escalados al dibujar (lineal) quedaban pixelados.
+            let px = |dip: f32| (dip * self.dpi / 96.0).round().max(1.0) as u32;
+            self.marks = Some((
+                self.decode_bytes(&target, GITHUB_MARK, Some((px(GITHUB_PX), px(GITHUB_PX)))),
+                self.decode_bytes(&target, FIDE_LOGO, Some((px(FIDE_SIZE.0), px(FIDE_SIZE.1)))),
+            ));
         }
         let (github, fide) = self.marks.clone().unwrap_or((None, None));
         // El logo de la FIDE va centrado en el hueco entre el título y el botón de actualizar.
@@ -407,9 +416,18 @@ impl Renderer {
             t.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 4.0, radiusY: 4.0 }, &brush);
         };
         let hot = |h: Hit| view.hover == Some(h);
+        // Dibuja el icono a su tamaño real (ya reducido), centrado en el rectángulo y alineado
+        // a píxeles enteros para que no se emborrone.
+        let scale = self.dpi / 96.0;
         let picture = |b: &Option<ID2D1Bitmap>, r: D2D_RECT_F, opacity: f32| unsafe {
             if let Some(b) = b {
-                t.DrawBitmap(b, Some(&r), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                let size = b.GetPixelSize();
+                let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
+                let snap = |v: f32| (v * scale).round() / scale;
+                let left = snap((r.left + r.right - w) / 2.0);
+                let top = snap((r.top + r.bottom - h) / 2.0);
+                let dst = rect(left, top, left + w, top + h);
+                t.DrawBitmap(b, Some(&dst), opacity, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
             }
         };
         // Botones: actualizar con fondo oliva claro y cerrar con fondo rojo al pasar el ratón.
