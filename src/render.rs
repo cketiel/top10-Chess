@@ -374,9 +374,12 @@ impl Renderer {
             ));
         }
         let (github, fide) = self.marks.clone().unwrap_or((None, None));
-        // El logo de la FIDE va centrado en el hueco entre el título y el botón de actualizar.
+        // El título no llega al centro, así que el logo nunca lo pisa.
         let title_end = 8.0 + self.text_width(&self.formats.title, &view.title);
-        self.fide_x.set(((title_end + REFRESH.0) / 2.0).max(title_end + FIDE_BOX.0 / 2.0 + 4.0));
+        // Fijo y alineado con la columna de banderas, para que se lea centrado; no se mueve
+        // al cambiar entre Standard, Rapid y Blitz.
+        let _ = title_end;
+        self.fide_x.set((COLS[2] + COLS[3]) / 2.0);
         let fide_x = self.fide_x.get();
         let tip_widths: Vec<(String, f32)> = [view.refresh_tip, "Close", DEVELOPED_BY, FULL_RANKING]
             .iter()
