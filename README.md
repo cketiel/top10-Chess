@@ -17,6 +17,14 @@ Es una aplicación nativa y ligera, hecha en **Rust** con la API de Windows (Win
 - **Modalidad:** clic en «Rating», «Rapid» o «Blitz» para cambiar el ranking. Al abrirse muestra siempre Standard.
 - **Fuentes con respaldo automático:** si 2700chess no responde, usa la lista oficial de la FIDE.
 
+## Descarga
+
+**[⬇ Descargar top10-Chess.exe](https://github.com/cketiel/top10-Chess/releases/latest/download/top10-Chess.exe)** (Windows 10/11, x64)
+
+Es un único ejecutable portable: no necesita instalación. Descárgalo y ábrelo. Las versiones anteriores y sus notas están en [Releases](https://github.com/cketiel/top10-Chess/releases).
+
+Como el ejecutable no está firmado, Windows SmartScreen puede avisar la primera vez: pulsa «Más información» → «Ejecutar de todas formas».
+
 ## Uso
 
 - **Arrastrar:** mueve el widget; la posición se recuerda.
